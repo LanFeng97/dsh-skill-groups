@@ -493,14 +493,14 @@ await test('模型分组：非法 id 兜底、未知名字丢弃、同 id 合并
       { id: 'empty', title: '空组', skills: [] },
     ],
   }, { knownNames: known, existingIds: new Set(['mattpocock']) })
-  // 中文 id 走了 group-N 兜底，title 保留
-  assert.equal(assignments.get('pdf'), 'group-1')
-  assert.equal(groups.get('group-1'), '文档办公')
+  // 组名就是标识：中文 title 直接用，不再兜底成 group-N
+  assert.equal(assignments.get('pdf'), '文档办公')
+  assert.equal(groups.has('文档办公'), true)
   // 不存在的 skill 被丢掉，组还在（它自己收到了合法成员之外的东西就没成员了 → 组被剔除）
   assert.equal(assignments.has('ghost-skill'), false)
   assert.equal(groups.has('empty'), false)
-  assert.equal(assignments.get('office-xlsx'), 'office')
-  assert.equal(assignments.get('game-ai'), 'game')
+  assert.equal(assignments.get('office-xlsx'), '办公')
+  assert.equal(assignments.get('game-ai'), '游戏')
 })
 
 await test('模型分组：假 llm 跑通整条链路，并把已有组交给提示词', async () => {
@@ -526,7 +526,7 @@ await test('模型分组：假 llm 跑通整条链路，并把已有组交给提
     existingGroups: [{ id: 'mattpocock', title: 'mattpocock/skills' }],
   })
   assert.equal(result.ok, true)
-  assert.equal(result.assignments.get('pdf'), 'docs')
+  assert.equal(result.assignments.get('pdf'), '文档办公')
   assert.equal(prompts.length, 1)
   assert.match(prompts[0].system, /mattpocock/)
   assert.equal(prompts[0].provider, 'p')
@@ -585,16 +585,16 @@ await test('catalog：注册表里的 runtime/bundled skill 也要补进来（of
   assert.equal(catalog.skills.filter((skill) => skill.name === 'pdf').length, 1)
 })
 
-await test('groups：改标题、加成员、删组都能落盘并对齐占位', async () => {
+await test('groups：改名/加成员/删组都能落盘并对齐占位', async () => {
   const dir = join(providerWorkspace, '.dsh', 'skills')
   const first = await post('/api/dsh-skill-groups/groups', {
     groups: {
-      ue: { title: 'UE 改名', prefixes: ['ue-'], skills: ['ue-cpp-foundations'] },
+      'UE 改名': { prefixes: ['ue-'], skills: ['ue-cpp-foundations'] },
       godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap', 'pdf'] },
     },
   })
   assert.equal(first.status, 200)
-  assert.equal(first.json.groups.find((group) => group.id === 'ue').title, 'UE 改名')
+  assert.equal(first.json.groups.some((group) => group.id === 'UE 改名'), true)
   assert.equal(first.json.groups.find((group) => group.id === 'godot').skills.length, 2)
   // pdf 原本未分组，现在归 godot；ue 组这次只留了一个成员，另一个回到未分组
   assert.deepEqual(first.json.ungrouped, ['ue-physics-collision'])
@@ -603,7 +603,7 @@ await test('groups：改标题、加成员、删组都能落盘并对齐占位',
     '_hidden-pdf',
     '_hidden-ue-cpp-foundations',
   ])
-  assert.equal(JSON.parse(await readFile(groupFile, 'utf8')).groups.ue.title, 'UE 改名')
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(groupFile, 'utf8')).groups), ['UE 改名', 'godot'])
 
   const second = await post('/api/dsh-skill-groups/groups', {
     groups: { godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap'] } },
@@ -614,16 +614,35 @@ await test('groups：改标题、加成员、删组都能落盘并对齐占位',
   assert.deepEqual((await readdir(dir)).filter((entry) => entry.startsWith('_hidden-')).sort(), ['_hidden-godot-tilemap'])
 })
 
-await test('groups：非法组 id / 形状 400', async () => {
-  const bad = await post('/api/dsh-skill-groups/groups', { groups: { 'Bad Id': { skills: [] } } })
-  assert.equal(bad.status, 400)
-  assert.match(bad.json.error, /invalid group id/)
+await test('groups：组名不合法 / 形状不对 400', async () => {
+  // 空名、超长名、保留字 default 都不接受；中文与前缀「游戏策划」这类名字正常
+  const empty = await post('/api/dsh-skill-groups/groups', { groups: { '   ': { skills: [] } } })
+  assert.equal(empty.status, 400)
+  assert.match(empty.json.error, /组名/)
+  const tooLong = await post('/api/dsh-skill-groups/groups', { groups: { ['x'.repeat(61)]: { skills: [] } } })
+  assert.equal(tooLong.status, 400)
+  const reserved = await post('/api/dsh-skill-groups/groups', { groups: { default: { skills: [] } } })
+  assert.equal(reserved.status, 400)
   const notObject = await post('/api/dsh-skill-groups/groups', { groups: [] })
   assert.equal(notObject.status, 400)
 })
 
+await test('groups：中文组名可以直接存，键就是组名', async () => {
+  const saved = await post('/api/dsh-skill-groups/groups', {
+    groups: { '游戏策划': { prefixes: [], skills: ['level-design'] } },
+    defaults: { enabled: ['游戏策划'] },
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(saved.json.groups.map((group) => group.id), ['游戏策划'])
+  const onDisk = JSON.parse(await readFile(groupFile, 'utf8'))
+  assert.deepEqual(Object.keys(onDisk.groups), ['游戏策划'])
+  // 写盘不再带 title：组名就是键
+  assert.equal(onDisk.groups['游戏策划'].title, undefined)
+  assert.deepEqual(onDisk.defaults.enabled, ['游戏策划'])
+})
+
 await test('默认启用：名单规范化与回落规则', () => {
-  assert.deepEqual(normalizeDefaults({ enabled: ['b', 'a', 'a', 'Bad Id'] }).enabled, ['a', 'b'])
+  assert.deepEqual(normalizeDefaults({ enabled: ['b', 'a', 'a', '游戏策划'] }).enabled, ['a', 'b', '游戏策划'])
   assert.deepEqual(normalizeDefaults(undefined).enabled, [])
   assert.deepEqual(normalizeDefaults({ enabled: 'nope' }).enabled, [])
   // 给了组定义就顺带过滤掉不存在的 id
