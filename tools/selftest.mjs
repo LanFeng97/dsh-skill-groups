@@ -550,6 +550,37 @@ await test('catalog：列出组、全部 skill 与未分组项', async () => {
   assert.equal(json.skills.some((skill) => skill.description.includes(STUB_MARKER)), false)
 })
 
+await test('catalog：注册表里的 runtime/bundled skill 也要补进来（office 这类没有磁盘文件）', async () => {
+  const localRoutes = new Map()
+  const localCtx = {
+    logger: { warn: () => {} },
+    effect: (body) => { body() },
+    // 注册表多报一个磁盘上没有 SKILL.md 的名字
+    skills: {
+      list: async () => [
+        { name: 'office-docx', description: 'Word 文档', invocation: { modelInvocable: true, userInvocable: true } },
+        { name: 'pdf', description: 'PDF 文件' },
+      ],
+    },
+    webServer: { register: (route) => { localRoutes.set(route.path, route); return () => {} } },
+    sessions: { list: () => [{ header: { cwd: providerWorkspace } }] },
+  }
+  apply(localCtx, { groupFile, dshHome, agentsHome })
+  const response = { chunks: [], writeHead(status) { this.status = status }, end(payload) { this.chunks.push(payload) } }
+  await localRoutes.get('/api/dsh-skill-groups/catalog').handler({
+    method: 'GET',
+    url: '/api/dsh-skill-groups/catalog',
+    headers: { host: '127.0.0.1:5520' },
+    socket: { remoteAddress: '127.0.0.1' },
+  }, response)
+  const catalog = JSON.parse(response.chunks.join(''))
+  const entry = catalog.skills.find((skill) => skill.name === 'office-docx')
+  assert.ok(entry !== undefined, 'office-docx 应该出现在 catalog 里')
+  assert.equal(entry.group, null)
+  // 已在磁盘上找到的 pdf 不会被注册表重复追加
+  assert.equal(catalog.skills.filter((skill) => skill.name === 'pdf').length, 1)
+})
+
 await test('groups：改标题、加成员、删组都能落盘并对齐占位', async () => {
   const dir = join(providerWorkspace, '.dsh', 'skills')
   const first = await post('/api/dsh-skill-groups/groups', {
