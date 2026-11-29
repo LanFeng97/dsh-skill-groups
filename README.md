@@ -67,11 +67,11 @@ Windows PowerShell 把 `$(pwd)` 换成绝对路径，例如 `link:D:\path\to\dsh
 
 输入框工具行右侧、紧贴模型选择器之前是一个按钮，点开才是组菜单——组再多也只占一个按钮的宽度：
 
-![技能组菜单](docs/menu.png)
+![技能组菜单](https://raw.githubusercontent.com/LanFeng97/dsh-skill-groups/main/docs/menu.png)
 
 左侧面板里的 **技能组** 打开中栏管理页：组的增删改、成员拖拽、三种自动分组、默认启用，全在这一页：
 
-![技能组管理页](docs/page.png)
+![技能组管理页](https://raw.githubusercontent.com/LanFeng97/dsh-skill-groups/main/docs/page.png)
 
 ---
 
