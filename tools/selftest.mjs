@@ -292,9 +292,11 @@ async function get(path) {
   return { status: response.status, json: JSON.parse(response.chunks.join('')) }
 }
 
-await test('apply()：注册了六条路由', () => {
+await test('apply()：注册了八条路由', () => {
   assert.deepEqual([...routes.keys()].sort(), [
+    '/api/dsh-skill-groups/catalog',
     '/api/dsh-skill-groups/diagnose',
+    '/api/dsh-skill-groups/groups',
     '/api/dsh-skill-groups/health',
     '/api/dsh-skill-groups/rescan',
     '/api/dsh-skill-groups/set',
@@ -383,6 +385,59 @@ await test('set：工作区不存在 400', async () => {
   const { status, json } = await post('/api/dsh-skill-groups/set', { enabled: [], cwd: join(sandbox, 'nope') })
   assert.equal(status, 400)
   assert.match(json.error, /does not exist/)
+})
+
+await test('catalog：列出组、全部 skill 与未分组项', async () => {
+  const { status, json } = await get('/api/dsh-skill-groups/catalog')
+  assert.equal(status, 200)
+  assert.deepEqual(json.groups.map((group) => group.id), ['godot', 'ue'])
+  assert.deepEqual(json.skills.map((skill) => skill.name).sort(), [
+    'godot-tilemap',
+    'pdf',
+    'ue-cpp-foundations',
+    'ue-physics-collision',
+  ])
+  assert.deepEqual(json.ungrouped, ['pdf'])
+  assert.equal(json.skills.find((skill) => skill.name === 'pdf').group, null)
+  // 项目根里已经写了 _hidden- 占位，扫全量时必须跳过，否则管理页会出现占位描述
+  assert.equal(json.skills.some((skill) => skill.description.includes(STUB_MARKER)), false)
+})
+
+await test('groups：改标题、加成员、删组都能落盘并对齐占位', async () => {
+  const dir = join(providerWorkspace, '.dsh', 'skills')
+  const first = await post('/api/dsh-skill-groups/groups', {
+    groups: {
+      ue: { title: 'UE 改名', prefixes: ['ue-'], skills: ['ue-cpp-foundations'] },
+      godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap', 'pdf'] },
+    },
+  })
+  assert.equal(first.status, 200)
+  assert.equal(first.json.groups.find((group) => group.id === 'ue').title, 'UE 改名')
+  assert.equal(first.json.groups.find((group) => group.id === 'godot').skills.length, 2)
+  // pdf 原本未分组，现在归 godot；ue 组这次只留了一个成员，另一个回到未分组
+  assert.deepEqual(first.json.ungrouped, ['ue-physics-collision'])
+  assert.deepEqual((await readdir(dir)).filter((entry) => entry.startsWith('_hidden-')).sort(), [
+    '_hidden-godot-tilemap',
+    '_hidden-pdf',
+    '_hidden-ue-cpp-foundations',
+  ])
+  assert.equal(JSON.parse(await readFile(groupFile, 'utf8')).groups.ue.title, 'UE 改名')
+
+  const second = await post('/api/dsh-skill-groups/groups', {
+    groups: { godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap'] } },
+  })
+  assert.equal(second.status, 200)
+  assert.deepEqual(second.json.groups.map((group) => group.id), ['godot'])
+  // 删掉的组留下的占位要清掉
+  assert.deepEqual((await readdir(dir)).filter((entry) => entry.startsWith('_hidden-')).sort(), ['_hidden-godot-tilemap'])
+})
+
+await test('groups：非法组 id / 形状 400', async () => {
+  const bad = await post('/api/dsh-skill-groups/groups', { groups: { 'Bad Id': { skills: [] } } })
+  assert.equal(bad.status, 400)
+  assert.match(bad.json.error, /invalid group id/)
+  const notObject = await post('/api/dsh-skill-groups/groups', { groups: [] })
+  assert.equal(notObject.status, 400)
 })
 
 await test('路由围栏：非回环来源 403', async () => {
