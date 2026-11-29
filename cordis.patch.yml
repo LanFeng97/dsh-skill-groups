@@ -5,7 +5,7 @@
 # 浏览器半区：在输入框上方挂一排组开关。
 - insert:
     - id: skill-groups
-      name: 'dsh-skill-groups'
+      name: '@lanfeng97/dsh-skill-groups'
       config:
         # 显式写出默认值，便于以后换路径而不动代码
         groupFile: 'D:/App/DSHSpace/dsh/skill-groups.json'
