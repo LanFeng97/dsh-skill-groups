@@ -1,6 +1,6 @@
 {
   "name": "@lanfeng97/dsh-skill-groups",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "DSH 的 skill 分组开关：按工作区启用/停用若干 skill 组，未启用的组不进模型目录，默认省下每次请求的目录 token。Per-workspace skill groups for DeepSeek Harness.",
   "keywords": [
     "dsh",

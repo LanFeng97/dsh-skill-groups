@@ -303,6 +303,7 @@ await test('apply()：注册了九条路由', () => {
   assert.deepEqual([...routes.keys()].sort(), [
     '/api/dsh-skill-groups/catalog',
     '/api/dsh-skill-groups/classify',
+    '/api/dsh-skill-groups/client-check',
     '/api/dsh-skill-groups/diagnose',
     '/api/dsh-skill-groups/groups',
     '/api/dsh-skill-groups/health',
