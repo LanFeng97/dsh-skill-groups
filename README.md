@@ -49,6 +49,7 @@ DSH 的 skill 目录是**按会话**渲染的：官方 `skill-filesystem` 把各
 - **右侧常驻列表**：Default 的全部成员（可搜索），**按来源分段**显示（认不出来源的排在「未标来源」一段）。**把条目拖到左侧任意组卡片上**，就追加到该组末尾；拖到 Default 卡片上等于从所有组里移出。组成员 chip 也能拖到别的组，等价于「移动」。
 - **删除组**：点一次进入待确认，再点一次才真删。
 - 页面底部给出分组文件路径，以及「本机可见 N 个 skill、其中 M 个未分组」。
+- **默认启用**：每张卡片头上有「默认启用」开关。写进这份名单的组，会被**还没自己选过启用状态的工作区**默认启用；某个工作区一旦在工具行里自己勾过，就以它自己的状态为准，默认名单不再影响它。页面顶部会显示当前工作区是按默认名单走还是自己选过。
 
 ### 按来源分组
 
@@ -93,11 +94,13 @@ DSH 本身**不记录 skill 从哪来**，而且实测 114 个 skill 里只有 2
       "skills": ["ue-cpp-foundations", "ue-physics-collision"]
     },
     "godot": { "title": "Godot", "prefixes": ["godot-"], "skills": ["godot-master"] }
-  }
+  },
+  "defaults": { "enabled": ["game", "tools"] }
 }
 ```
 
 - `skills` 才是归属名单；`prefixes` 只给「扫描」用来把新装的 skill 收进来。手工加组就是加一个键。
+- `defaults.enabled` 是**默认启用**名单：还没自己选过启用状态的工作区按它启用组。
 - 一个 skill 只归一个组；出现在多个组时按组 id 字典序取第一个，并在接口的 `duplicates` 里报出来。
 
 工作区状态（每个工作区一份）：`<工作区>/.dsh/skill-groups.json`
@@ -106,7 +109,9 @@ DSH 本身**不记录 skill 从哪来**，而且实测 114 个 skill 里只有 2
 { "version": 1, "enabled": ["ue"], "updatedAt": "2026-11-29T08:30:00.000Z" }
 ```
 
-文件不存在 = 一组都没启用 = 所有组里的 skill 在该工作区被隐藏。这份文件是个人偏好，建议加进 `.gitignore`。
+- **文件不存在** = 这个工作区还没自己选过 → 按上面 `defaults.enabled` 启用；没进默认名单的组里的 skill 在该工作区被隐藏。
+- **文件存在** = 以它为准，默认名单不再影响这个工作区（哪怕默认名单后来改了）。
+- 这份文件是个人偏好，建议加进 `.gitignore`。
 
 ## 工作原理
 
@@ -147,12 +152,12 @@ dsh plugin --profile desktop add link:$(pwd)/dsh-skill-groups
 
 | 路由 | 方法 | 说明 |
 | --- | --- | --- |
-| `/api/dsh-skill-groups/state` | GET | 组列表、启用状态、解析数量、占位目录与是否已同步（可 `?cwd=` 覆盖） |
+| `/api/dsh-skill-groups/state` | GET | 组列表、启用状态、解析数量、占位目录与是否已同步，以及 `defaults` / `fromDefaults`（可 `?cwd=` 覆盖） |
 | `/api/dsh-skill-groups/set` | POST | `{"enabled":["ue"],"cwd":"可选"}`，写工作区状态并对齐占位 |
 | `/api/dsh-skill-groups/sync` | POST | 只对齐占位（打开会话时调用），不改选择 |
-| `/api/dsh-skill-groups/rescan` | POST | 按前缀重算名单并写分组文件 |
-| `/api/dsh-skill-groups/catalog` | GET | 管理页数据：所有组 + 本机可见的全部 skill + 未分组项 + 来源 |
-| `/api/dsh-skill-groups/groups` | POST | `{"groups":{...}}` 整份保存分组文件，并对齐当前工作区占位 |
+| `/api/dsh-skill-groups/rescan` | POST | 按前缀重算名单并写分组文件（保留 `defaults`） |
+| `/api/dsh-skill-groups/catalog` | GET | 管理页数据：所有组 + 本机可见的全部 skill + 未分组项 + 来源 + `defaults` |
+| `/api/dsh-skill-groups/groups` | POST | `{"groups":{...},"defaults":{"enabled":[...]}}` 整份保存分组文件，并对齐当前工作区占位 |
 | `/api/dsh-skill-groups/classify` | POST | **消耗 token**：调宿主默认模型把 Default 里的 skill 按功能归组，写回并返回 `report` |
 | `/api/dsh-skill-groups/diagnose` | GET | 逐个名字回报占位状态与注册表里最终胜出的 provider / `modelInvocable` |
 | `/api/dsh-skill-groups/health` | GET | 分组文件路径、水印、是否存在 |

@@ -24,6 +24,8 @@ import {
   readActivation,
   readSourceRegistry,
   resolveSource,
+  normalizeDefaults,
+  effectiveActivation,
   rescanGroups,
   skillRootsFor,
   stubDirName,
@@ -284,7 +286,9 @@ async function post(path, body) {
  * @returns {Promise<{status: number, json: object}>} 结果。
  */
 async function get(path) {
-  const route = routes.get(path)
+  // 路由表按 pathname 注册，这里允许带 query（state 的 cwd 覆盖就是这么传的）
+  const pathname = path.split('?')[0]
+  const route = routes.get(pathname)
   const response = fakeResponse()
   await route.handler({
     method: 'GET',
@@ -616,6 +620,45 @@ await test('groups：非法组 id / 形状 400', async () => {
   assert.match(bad.json.error, /invalid group id/)
   const notObject = await post('/api/dsh-skill-groups/groups', { groups: [] })
   assert.equal(notObject.status, 400)
+})
+
+await test('默认启用：名单规范化与回落规则', () => {
+  assert.deepEqual(normalizeDefaults({ enabled: ['b', 'a', 'a', 'Bad Id'] }).enabled, ['a', 'b'])
+  assert.deepEqual(normalizeDefaults(undefined).enabled, [])
+  assert.deepEqual(normalizeDefaults({ enabled: 'nope' }).enabled, [])
+  // 给了组定义就顺带过滤掉不存在的 id
+  assert.deepEqual(normalizeDefaults({ enabled: ['a', 'ghost'] }, { a: {} }).enabled, ['a'])
+  // 工作区没自己选过 → 用默认；选过 → 用它自己的
+  assert.deepEqual(effectiveActivation(undefined, { enabled: ['a'] }), { enabled: ['a'], fromDefaults: true })
+  assert.deepEqual(effectiveActivation({ enabled: [] }, { enabled: ['a'] }), { enabled: [], fromDefaults: false })
+})
+
+await test('默认启用：/groups 存得下，/state 对没选过的工作区按它生效', async () => {
+  const fresh = join(sandbox, 'ws-defaults')
+  await mkdir(fresh, { recursive: true })
+  const saved = await post('/api/dsh-skill-groups/groups', {
+    groups: {
+      ue: { title: 'UE', prefixes: ['ue-'], skills: ['ue-cpp-foundations'] },
+      godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap'] },
+    },
+    defaults: { enabled: ['ue', 'nope'] },
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(saved.json.defaults, ['ue'], '不存在的组名要被过滤掉')
+  const onDisk = JSON.parse(await readFile(groupFile, 'utf8'))
+  assert.deepEqual(onDisk.defaults.enabled, ['ue'])
+
+  const state = await get(`/api/dsh-skill-groups/state?cwd=${encodeURIComponent(fresh)}`)
+  assert.equal(state.json.fromDefaults, true)
+  assert.deepEqual(state.json.defaults, ['ue'])
+  assert.equal(state.json.groups.find((group) => group.id === 'ue').enabled, true)
+  assert.equal(state.json.groups.find((group) => group.id === 'godot').enabled, false)
+
+  // 工作区自己选过之后，默认名单不再影响它
+  await post('/api/dsh-skill-groups/set', { cwd: fresh, enabled: [] })
+  const after = await get(`/api/dsh-skill-groups/state?cwd=${encodeURIComponent(fresh)}`)
+  assert.equal(after.json.fromDefaults, false)
+  assert.equal(after.json.groups.every((group) => group.enabled === false), true)
 })
 
 await test('路由围栏：非回环来源 403', async () => {
