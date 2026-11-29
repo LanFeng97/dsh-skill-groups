@@ -40,13 +40,43 @@ DSH 的 skill 目录是**按会话**渲染的：官方 `skill-filesystem` 把各
 ![分组管理页](docs/page.png)
 
 - **自动分组**：按**名字前缀族**归组——取第一个 `-` 之前的段（至少 3 个字符），该族在 Default 里有 ≥ 2 个成员就成一个组（`game-*` → `Game`、`grill-*` → `Grill`），已有同名组则并进去，单件留在 Default。新建的组会顺手在当前工作区启用，避免这些 skill 因为「新组默认未启用」而从目录里消失。
+- **按来源分组**：把 Default 里能认出**同一来源**的 skill 收进以来源命名的组（按钮上会显示可归组的数量）。来源的判定顺序见下一节。它同样会启用新建的组。
 - **按前缀扫描**：按各组已声明的 `prefixes` 重扫本机 skill 并写回这些组（用于把新装的 skill 收进来）。
 - **新建组**：填一个 kebab-case id（如 `blender`）与显示名，得到一个空组。
 - **每组一张卡**：显示名与前缀都可就地编辑（回车或失焦保存）；成员以 chip 列出，`×` 移除；`＋ 添加 skill` 打开可搜索的选择器，列出**尚未被任何组收走**的 skill（带描述）。
 - **Default 组**：所有没被任何组收走的 skill 都在这里，它固定排在最前面、不可删除，成员同样以 chip 展示（只显示前 12 个，全集在右侧列表）。它不属于分组文件——「不属于任何组」本身就是它的定义，因此 **Default 的成员永远对模型可见**。
-- **右侧常驻列表**：Default 的全部成员（可搜索）。**把条目拖到左侧任意组卡片上**，就追加到该组末尾；拖到 Default 卡片上等于从所有组里移出。组成员 chip 也能拖到别的组，等价于「移动」。
+- **右侧常驻列表**：Default 的全部成员（可搜索），**按来源分段**显示（认不出来源的排在「未标来源」一段）。**把条目拖到左侧任意组卡片上**，就追加到该组末尾；拖到 Default 卡片上等于从所有组里移出。组成员 chip 也能拖到别的组，等价于「移动」。
 - **删除组**：点一次进入待确认，再点一次才真删。
 - 页面底部给出分组文件路径，以及「本机可见 N 个 skill、其中 M 个未分组」。
+
+### 按来源分组
+
+DSH 本身**不记录 skill 从哪来**，而且实测 114 个 skill 里只有 2 个在 `SKILL.md` 的 frontmatter 写了 `metadata.author` / `metadata.url`——只靠文件内容认不出几个来源。所以来源判定按这个顺序：
+
+1. **来源登记表**（权威）：`$DSH_HOME/skill-sources.json`
+2. `SKILL.md` 的 `metadata.url` → 归一成 `github.com/<owner>/<repo>`，组 id 取 owner
+3. `SKILL.md` 的 `metadata.author` → 组 id 取作者名 slug
+
+登记表格式：
+
+```json
+{
+  "version": 1,
+  "sources": {
+    "mattpocock": {
+      "label": "mattpocock/skills",
+      "url": "https://github.com/mattpocock/skills",
+      "skills": ["grilling", "grill-me", "grill-with-docs", "domain-modeling", "codebase-design"]
+    }
+  }
+}
+```
+
+- 名单可以直接手写，也可以在带来源的 skill 上点「按来源分组」前先登记。
+- 判定用「名字是否在这份名单里」，所以上游改了名就要跟着改名单。
+- 认不出来源的 skill 永远留在 Default（可见），不会被误归到别的来源。
+
+本机已登记 `mattpocock/skills` 的 27 个 skill（用上游仓库的目录树与本地名字求交集得到）：`ask-matt`、`code-review`、`codebase-design`、`diagnosing-bugs`、`domain-modeling`、`grilling`、`grill-me`、`grill-with-docs`、`handoff`、`implement`、`implement-spec`、`improve-codebase-architecture`、`pr`、`prototype`、`research`、`retro`、`setup-matt-pocock-skills`、`tdd`、`teach`、`to-questionnaire`、`to-spec`、`to-tickets`、`triage`、`wait-what`、`wayfinder`、`wizard`、`writing-for-agents`。
 
 改动是**整份交回**宿主保存的：客户端把 groups 对象整个 POST 回去，宿主做形状校验与原子落盘，再按新的名单对齐当前工作区的占位——所以刚加进未启用组的 skill 会立刻被挡住。
 
@@ -141,6 +171,7 @@ node tools/selftest.mjs   # 21/21
 
 - **未启用的 skill 在该工作区彻底不可用**：占位把两个调用开关都关了，模型看不到，`/名称` 也唤不出。要用就启用对应组——这是「省 token」的代价。
 - **自动分组只认名字前缀**：它不读描述、不调模型，所以 `code-review` 与 `codebase-design` 会分成两个族（`code` / `codebase`）而不会合成一组。要语义分组就在页面上手动拖——拖一次就落盘。
+- **按来源分组依赖登记**：DSH 没有来源元数据，没登记、frontmatter 也没写 `author`/`url` 的 skill 一律算「未标来源」，留在 Default。登记表是普通 JSON，改完刷新页面即生效，不需要重启。
 - **Default 不可删除、也不会被遮蔽**：它代表「不属于任何组」，成员永远可见；想让它消失就把成员归到某个组并关掉那个组。
 - **工作区里会多出 `_hidden-*` 目录**：`<项目根>/.dsh/skills/` 下每个被挡的 skill 一个，带水印、可整批删除。建议把 `<工作区>/.dsh/skills/_hidden-*` 加进 `.gitignore`。
 - **项目里已有同名 skill**：若 `.dsh/skills` 里已有同名且不带水印的目录/文件，插件不删它，但也无法保证谁赢（同 rank、同 provider）。这种情况会出现在 `conflicts` 里，需要人判断。

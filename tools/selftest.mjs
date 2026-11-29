@@ -22,6 +22,8 @@ import {
   inactiveMembers,
   parseSkillFile,
   readActivation,
+  readSourceRegistry,
+  resolveSource,
   rescanGroups,
   skillRootsFor,
   stubDirName,
@@ -385,6 +387,87 @@ await test('set：工作区不存在 400', async () => {
   const { status, json } = await post('/api/dsh-skill-groups/set', { enabled: [], cwd: join(sandbox, 'nope') })
   assert.equal(status, 400)
   assert.match(json.error, /does not exist/)
+})
+
+await test('frontmatter：嵌套 metadata 里的 author / url 能读出来', () => {
+  const parsed = parseSkillFile('---\nname: a-b\ndescription: d\nmetadata:\n  version: "3.0"\n  author: Dex Horthy\n  url: "https://github.com/humanlayer/skills/blob/main/x/SKILL.md"\n---\n')
+  assert.equal(parsed?.author, 'Dex Horthy')
+  assert.equal(parsed?.url, 'https://github.com/humanlayer/skills/blob/main/x/SKILL.md')
+  // 没有 metadata 的普通 skill 两个字段都是 undefined
+  const plain = parseSkillFile('---\nname: a-b\ndescription: d\n---\n')
+  assert.equal(plain?.author, undefined)
+  assert.equal(plain?.url, undefined)
+})
+
+await test('来源判定：登记表 > metadata.url > metadata.author', () => {
+  const registry = {
+    version: 1,
+    sources: { mattpocock: { label: 'mattpocock/skills', url: 'https://github.com/mattpocock/skills', skills: ['grilling'] } },
+  }
+  assert.deepEqual(resolveSource({ name: 'grilling' }, registry), {
+    id: 'mattpocock',
+    label: 'mattpocock/skills',
+    url: 'https://github.com/mattpocock/skills',
+  })
+  // 登记表里没有，就看 frontmatter 的 url（归一成 owner/repo）
+  assert.deepEqual(resolveSource({ name: 'x', url: 'https://github.com/humanlayer/skills/blob/main/x/SKILL.md' }, registry), {
+    id: 'humanlayer',
+    label: 'humanlayer/skills',
+    url: 'https://github.com/humanlayer/skills',
+  })
+  // 只有作者
+  assert.deepEqual(resolveSource({ name: 'y', author: 'tt-a1i' }, registry), { id: 'tt-a1i', label: 'tt-a1i' })
+  // 什么都没有
+  assert.equal(resolveSource({ name: 'z' }, registry), null)
+  assert.equal(resolveSource({ name: 'z' }, { sources: {} }), null)
+})
+
+await test('来源登记表：坏文件降级、非法 id 丢弃、名单去重', async () => {
+  const file = join(sandbox, 'skill-sources.json')
+  assert.deepEqual((await readSourceRegistry(file)).sources, {})
+  await writeFile(file, '{ not json', 'utf8')
+  assert.deepEqual((await readSourceRegistry(file)).sources, {})
+  await writeFile(file, JSON.stringify({
+    version: 1,
+    sources: {
+      ok: { label: 'OK repo', url: 'https://example.com', skills: ['a', 'a', 'b'] },
+      'Bad Id': { skills: ['c'] },
+    },
+  }), 'utf8')
+  const registry = await readSourceRegistry(file)
+  assert.deepEqual(Object.keys(registry.sources), ['ok'])
+  assert.deepEqual(registry.sources.ok.skills, ['a', 'b'])
+})
+
+/** 用桩 ctx 起的宿主里，同一批 skill 的 catalog 也要带上 source 字段。 */
+await test('catalog：每个 skill 带 source（登记表优先）', async () => {
+  const registryFile = join(sandbox, 'skill-sources.json')
+  await writeFile(registryFile, JSON.stringify({
+    version: 1,
+    sources: { upstream: { label: 'upstream/repo', url: 'https://github.com/upstream/repo', skills: ['ue-cpp-foundations'] } },
+  }), 'utf8')
+  // 重新挂一份宿主，指向这份登记表
+  const localRoutes = new Map()
+  const localCtx = {
+    logger: { warn: () => {} },
+    effect: (body) => { body() },
+    skills: { list: async () => [] },
+    webServer: { register: (route) => { localRoutes.set(route.path, route); return () => {} } },
+    sessions: { list: () => [{ header: { cwd: providerWorkspace } }] },
+  }
+  apply(localCtx, { groupFile, dshHome, agentsHome, sourceFile: registryFile })
+  const response = { chunks: [], writeHead(status) { this.status = status }, end(payload) { this.chunks.push(payload) } }
+  await localRoutes.get('/api/dsh-skill-groups/catalog').handler({
+    method: 'GET',
+    url: '/api/dsh-skill-groups/catalog',
+    headers: { host: '127.0.0.1:5520' },
+    socket: { remoteAddress: '127.0.0.1' },
+  }, response)
+  const catalog = JSON.parse(response.chunks.join(''))
+  const byName = new Map(catalog.skills.map((skill) => [skill.name, skill]))
+  assert.equal(byName.get('ue-cpp-foundations').source.id, 'upstream')
+  assert.equal(byName.get('pdf').source, null)
+  assert.deepEqual(catalog.sources.map((source) => source.id), ['', 'upstream'])
 })
 
 await test('catalog：列出组、全部 skill 与未分组项', async () => {
