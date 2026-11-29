@@ -673,6 +673,26 @@ await test('路由围栏：非回环来源 403', async () => {
   assert.equal(response.status, 403)
 })
 
+// 放在最后：这条会把分组文件改写成 ue / pinned 两组
+await test('rescan：只收编「还没归组」的前缀命中项，已有成员一律不动', async () => {
+  await post('/api/dsh-skill-groups/groups', {
+    groups: {
+      ue: { title: 'UE', prefixes: ['ue-'], skills: ['ue-cpp-foundations'] },
+      pinned: { title: '手放组', prefixes: [], skills: ['pdf'] },
+    },
+  })
+  const result = await post('/api/dsh-skill-groups/rescan', {})
+  assert.equal(result.status, 200)
+  const onDisk = JSON.parse(await readFile(groupFile, 'utf8'))
+  // 原有成员保留 + 未归组的命中项被收编
+  assert.deepEqual(onDisk.groups.ue.skills, ['ue-cpp-foundations', 'ue-physics-collision'])
+  // 没有前缀的组完全不动
+  assert.deepEqual(onDisk.groups.pinned.skills, ['pdf'])
+  // report 只报「新增了几个」，不再报「重算后有几个」
+  assert.equal(result.json.report.find((entry) => entry.id === 'ue').added, 1)
+  assert.equal(result.json.report.find((entry) => entry.id === 'pinned').added, 0)
+})
+
 for (const dispose of disposers.reverse()) {
   if (typeof dispose === 'function') dispose()
 }
