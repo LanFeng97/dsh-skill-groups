@@ -13,35 +13,50 @@ Per-workspace skill groups for [DeepSeek Harness](https://github.com/deepseek-ai
 
 ## 🚀 安装
 
-### 方式一：本地目录 + DSH 插件命令（推荐）
+npm 包名：**`@lanfeng97/dsh-skill-groups`**（`dsh-skill-groups` 已被别人的同类插件占用，认准 `@lanfeng97/` 这个 scope，别装错）。
+
+### 方式一：让 AI 帮你装（最省事）
+
+复制下面这句话，发给你正在用的 AI（Claude / Codex / Cursor / DSH 自己都行），它会按提示去读安装说明并动手：
+
+```text
+帮我装一下 DSH 插件 @lanfeng97/dsh-skill-groups（按工作区启停 skill 组）。
+安装步骤、验证清单和排障表都在这个文件里：
+https://github.com/LanFeng97/dsh-skill-groups/blob/main/INSTALL-FOR-AI.md
+请先读完它，再按里面的步骤装到我当前使用的 DSH profile，装完提醒我完全重启 DSH，并帮我跑一遍验证。
+```
+
+那份给 AI 看的说明是 [`INSTALL-FOR-AI.md`](INSTALL-FOR-AI.md)：它写清了怎么确认 profile 名、两种安装路径、重启的原因、四步验证、失败对照表与回滚方式。你不需要自己读，但可以随时点开核对 AI 干了什么。
+
+### 方式二：DSH 面板里输入 npm 名称
+
+**插件 → 添加插件 → 输入 npm 名称**：
+
+```text
+@lanfeng97/dsh-skill-groups
+```
+
+装好后**完全重启 DSH**（刷新页面不够）。
+
+### 方式三：命令行
 
 ```sh
+# 从 npm 装
+dsh plugin --profile desktop add @lanfeng97/dsh-skill-groups
+
+# 或从源码装（要改代码时用这个）
 git clone https://github.com/LanFeng97/dsh-skill-groups.git
 cd dsh-skill-groups
-
-# profile 名换成你自己的（桌面版一般是 desktop，dsh web 一般是 web）
 dsh plugin --profile desktop add link:$(pwd)
 ```
 
-Windows PowerShell 用：
+Windows PowerShell 把 `$(pwd)` 换成绝对路径，例如 `link:D:\path\to\dsh-skill-groups`；`desktop` 换成你自己的 profile 名（`dsh web` 一般是 `web`）。
 
-```powershell
-dsh plugin --profile desktop add link:D:\path\to\dsh-skill-groups
-```
-
-### 方式二：图形界面
-
-**插件 → 添加插件 → 选择本地目录**，选这个仓库的根目录即可。
-
-### 装完要做的一件事
-
-**重启一次应用**（宿主半区是 Node 模块，热重载不会重新 import 已加载的模块）。
-
-然后：
+### 首次使用（四步）
 
 1. 左侧面板列表点 **技能组** → 中栏打开管理页；
 2. 点右上角 **扫描**，确认本机 skill 列表出来了；
-3. 用 **自动分组（前缀族）** / **按来源分组** / **自动分组（消耗 token）** 把 Default 里的 skill 归组，或者拖拽手工归组；
+3. 用 **自动分组（前缀族）** / **按来源分组** / **自动分组（消耗 token）** 把 Default 里的 skill 归组，或者直接拖拽手工归组；
 4. 回到任意会话，在输入框工具行点 **技能组**，勾上本工作区要用的组——**下一条消息**目录就变了，不用重启。
 
 > 支持 DSH `≥ 0.2.0-rc.2`。插件的宿主半区依赖 `webServer` / `skills` / `sessions` / `llm` / `agentDefaultModel` 五个服务。
