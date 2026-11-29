@@ -41,6 +41,7 @@ DSH 的 skill 目录是**按会话**渲染的：官方 `skill-filesystem` 把各
 
 - **自动分组**：按**名字前缀族**归组——取第一个 `-` 之前的段（至少 3 个字符），该族在 Default 里有 ≥ 2 个成员就成一个组（`game-*` → `Game`、`grill-*` → `Grill`），已有同名组则并进去，单件留在 Default。新建的组会顺手在当前工作区启用，避免这些 skill 因为「新组默认未启用」而从目录里消失。
 - **按来源分组**：把 Default 里能认出**同一来源**的 skill 收进以来源命名的组（按钮上会显示可归组的数量）。来源的判定顺序见下一节。它同样会启用新建的组。
+- **自动分组（付费）**：把 Default 里剩下的 skill（名称 + 描述）交给宿主默认模型，让它**按实际功能**归类，返回「组 → 成员」后写回分组文件。按钮上会写清这是付费操作：一次点击 = 一次模型调用，只送未分组的 skill，已分好的组不动；新建的组同样顺手在当前工作区启用。模型给了中文组 id 时会自动兜底成 `group-N`，不存在的 skill 名会被丢弃，所以结果再离谱也不会写坏分组文件。
 - **按前缀扫描**：按各组已声明的 `prefixes` 重扫本机 skill 并写回这些组（用于把新装的 skill 收进来）。
 - **新建组**：填一个 kebab-case id（如 `blender`）与显示名，得到一个空组。
 - **每组一张卡**：显示名与前缀都可就地编辑（回车或失焦保存）；成员以 chip 列出，`×` 移除；`＋ 添加 skill` 打开可搜索的选择器，列出**尚未被任何组收走**的 skill（带描述）。
@@ -150,8 +151,9 @@ dsh plugin --profile desktop add link:$(pwd)/dsh-skill-groups
 | `/api/dsh-skill-groups/set` | POST | `{"enabled":["ue"],"cwd":"可选"}`，写工作区状态并对齐占位 |
 | `/api/dsh-skill-groups/sync` | POST | 只对齐占位（打开会话时调用），不改选择 |
 | `/api/dsh-skill-groups/rescan` | POST | 按前缀重算名单并写分组文件 |
-| `/api/dsh-skill-groups/catalog` | GET | 管理页数据：所有组 + 本机可见的全部 skill + 未分组项 |
+| `/api/dsh-skill-groups/catalog` | GET | 管理页数据：所有组 + 本机可见的全部 skill + 未分组项 + 来源 |
 | `/api/dsh-skill-groups/groups` | POST | `{"groups":{...}}` 整份保存分组文件，并对齐当前工作区占位 |
+| `/api/dsh-skill-groups/classify` | POST | **付费**：调宿主默认模型把 Default 里的 skill 按功能归组，写回并返回 `report` |
 | `/api/dsh-skill-groups/diagnose` | GET | 逐个名字回报占位状态与注册表里最终胜出的 provider / `modelInvocable` |
 | `/api/dsh-skill-groups/health` | GET | 分组文件路径、水印、是否存在 |
 

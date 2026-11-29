@@ -33,6 +33,7 @@ import {
   writeActivation,
 } from '../lib/groups.js'
 import { apply } from '../lib/index.js'
+import { classifySkills, normalizeGroupsResult, parseJsonResponse } from '../lib/classify.js'
 
 const results = []
 /**
@@ -294,9 +295,10 @@ async function get(path) {
   return { status: response.status, json: JSON.parse(response.chunks.join('')) }
 }
 
-await test('apply()：注册了八条路由', () => {
+await test('apply()：注册了九条路由', () => {
   assert.deepEqual([...routes.keys()].sort(), [
     '/api/dsh-skill-groups/catalog',
+    '/api/dsh-skill-groups/classify',
     '/api/dsh-skill-groups/diagnose',
     '/api/dsh-skill-groups/groups',
     '/api/dsh-skill-groups/health',
@@ -468,6 +470,68 @@ await test('catalog：每个 skill 带 source（登记表优先）', async () =>
   assert.equal(byName.get('ue-cpp-foundations').source.id, 'upstream')
   assert.equal(byName.get('pdf').source, null)
   assert.deepEqual(catalog.sources.map((source) => source.id), ['', 'upstream'])
+})
+
+await test('模型分组：容忍 ``` 包裹与前后废话', () => {
+  assert.deepEqual(parseJsonResponse('```json\n{"groups":[]}\n```'), { groups: [] })
+  assert.deepEqual(parseJsonResponse('好的，结果如下：{"groups":[]} 以上。'), { groups: [] })
+  assert.throws(() => parseJsonResponse('完全不是 JSON'), /不是 JSON/)
+})
+
+await test('模型分组：非法 id 兜底、未知名字丢弃、同 id 合并、空组剔除', () => {
+  const known = new Set(['pdf', 'office-xlsx', 'game-ai'])
+  const { assignments, groups } = normalizeGroupsResult({
+    groups: [
+      { id: '文档办公', title: '文档办公', skills: ['pdf', 'ghost-skill'] },
+      { id: 'office', title: '办公', skills: ['office-xlsx'] },
+      { id: 'game', title: '游戏', skills: ['game-ai'] },
+      { id: 'game', title: '游戏', skills: ['game-ai'] },
+      { id: 'empty', title: '空组', skills: [] },
+    ],
+  }, { knownNames: known, existingIds: new Set(['mattpocock']) })
+  // 中文 id 走了 group-N 兜底，title 保留
+  assert.equal(assignments.get('pdf'), 'group-1')
+  assert.equal(groups.get('group-1'), '文档办公')
+  // 不存在的 skill 被丢掉，组还在（它自己收到了合法成员之外的东西就没成员了 → 组被剔除）
+  assert.equal(assignments.has('ghost-skill'), false)
+  assert.equal(groups.has('empty'), false)
+  assert.equal(assignments.get('office-xlsx'), 'office')
+  assert.equal(assignments.get('game-ai'), 'game')
+})
+
+await test('模型分组：假 llm 跑通整条链路，并把已有组交给提示词', async () => {
+  const prompts = []
+  const fakeCtx = {
+    get: (name) => {
+      if (name === 'llm') {
+        return {
+          stream: async function* (request) {
+            prompts.push(request)
+            yield { type: 'text-delta', text: '{"groups":[{"id":"docs","title":"文档办公","skills":["pdf"]}]}' }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          },
+        }
+      }
+      if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'p', model: 'm' }) }
+      return undefined
+    },
+  }
+  const result = await classifySkills({
+    ctx: fakeCtx,
+    skills: [{ name: 'pdf', description: 'PDF 工具' }, { name: 'xlsx', description: '表格' }],
+    existingGroups: [{ id: 'mattpocock', title: 'mattpocock/skills' }],
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.assignments.get('pdf'), 'docs')
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0].system, /mattpocock/)
+  assert.equal(prompts[0].provider, 'p')
+})
+
+await test('模型分组：宿主没给 llm 时明确报错而不是崩', async () => {
+  const result = await classifySkills({ ctx: { get: () => undefined }, skills: [{ name: 'pdf', description: '' }], existingGroups: [] })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /llm/)
 })
 
 await test('catalog：列出组、全部 skill 与未分组项', async () => {
