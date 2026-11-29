@@ -1,0 +1,53 @@
+{
+  "name": "dsh-skill-groups",
+  "version": "0.1.0",
+  "description": "DSH 的 skill 分组开关：按工作区启用/停用若干 skill 组，未启用的组不进模型目录，默认省下每次请求的目录 token。Per-workspace skill groups for DeepSeek Harness.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "deepseek",
+    "skill",
+    "skills",
+    "plugin",
+    "workspace"
+  ],
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ],
+      "platform": "web"
+    }
+  },
+  "files": [
+    "lib",
+    "docs",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "homepage": "https://github.com/LanFeng97/dsh-skill-groups#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LanFeng97/dsh-skill-groups.git"
+  },
+  "bugs": {
+    "url": "https://github.com/LanFeng97/dsh-skill-groups/issues"
+  },
+  "license": "MIT",
+  "scripts": {
+    "test": "node tools/selftest.mjs"
+  }
+}

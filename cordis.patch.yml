@@ -1,0 +1,11 @@
+# dsh-skill-groups: 让「技能组」按工作区生效的开关
+#
+# 宿主半区：向 ctx.skills 注册一个 rank 1 的 provider，对当前工作区未启用组里的
+# skill 交出 modelInvocable=false 的同名候选，从而把它们从模型目录里隐掉。
+# 浏览器半区：在输入框上方挂一排组开关。
+- insert:
+    - id: skill-groups
+      name: 'dsh-skill-groups'
+      config:
+        # 显式写出默认值，便于以后换路径而不动代码
+        groupFile: 'D:/App/DSHSpace/dsh/skill-groups.json'

@@ -1,0 +1,410 @@
+/**
+ * 自测：不依赖 DSH 运行时，用 node 直接跑。
+ *
+ *   node tools/selftest.mjs
+ *
+ * 覆盖四层：
+ * 1. frontmatter 解析（引号、块标量、布尔写法、缺描述）；
+ * 2. 分组归属与「未启用组」的计算；
+ * 3. 工作区状态文件的原子读写 + 占位文件的增删改（水印保护）；
+ * 4. 真跑一次 `apply()`——用桩 ctx 起路由，验证 set/sync 会把占位落到
+ *    `<工作区>/.dsh/skills`、启用组后又会清掉。
+ */
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, readFile, rm, readdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import {
+  STUB_MARKER,
+  flattenGroups,
+  inactiveMembers,
+  parseSkillFile,
+  readActivation,
+  rescanGroups,
+  skillRootsFor,
+  stubDirName,
+  stubText,
+  syncStubs,
+  workspaceStateFile,
+  writeActivation,
+} from '../lib/groups.js'
+import { apply } from '../lib/index.js'
+
+const results = []
+/**
+ * 跑一个用例并记下结果；失败直接抛出，避免后面的用例在坏状态上继续。
+ * @param {string} title - 用例名。
+ * @param {() => Promise<void> | void} body - 用例体。
+ * @returns {Promise<void>} 跑完 resolve。
+ */
+async function test(title, body) {
+  try {
+    await body()
+    results.push({ title, ok: true })
+  } catch (error) {
+    results.push({ title, ok: false, error })
+    throw error
+  }
+}
+
+/**
+ * 写一个目录型 skill 包。
+ * @param {string} root - skill 根目录。
+ * @param {string} name - skill 名（同时也是目录名）。
+ * @param {string} frontmatter - 前导块内容（不含分隔线）。
+ * @param {string} [body] - 正文。
+ * @returns {Promise<void>} 写完 resolve。
+ */
+async function writeSkill(root, name, frontmatter, body) {
+  const dir = join(root, name)
+  await mkdir(dir, { recursive: true })
+  const text = body === undefined ? `# ${name}\n正文。` : body
+  await writeFile(join(dir, 'SKILL.md'), `---\n${frontmatter}\n---\n\n${text}\n`, 'utf8')
+}
+
+const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-groups-'))
+const agentsHome = join(sandbox, 'agents')
+const dshHome = join(sandbox, 'dsh-home')
+const skillsRoot = join(agentsHome, 'skills')
+const workspace = join(sandbox, 'ws')
+await mkdir(skillsRoot, { recursive: true })
+await mkdir(workspace, { recursive: true })
+
+await writeSkill(skillsRoot, 'ue-physics-collision', 'name: ue-physics-collision\ndescription: "Collision, trace and physics in Unreal Engine."')
+await writeSkill(skillsRoot, 'ue-cpp-foundations', 'name: ue-cpp-foundations\ndescription: UE C++ foundations\nwhenToUse: writing UPROPERTY code')
+await writeSkill(skillsRoot, 'pdf', 'name: pdf\ndescription: PDF files')
+// 单文件型 skill
+await writeFile(join(skillsRoot, 'godot-tilemap.md'), '---\nname: godot-tilemap\ndescription: |\n  瓦片地图\n  多行描述\n---\n\n正文\n', 'utf8')
+
+await test('frontmatter：双引号描述', () => {
+  const parsed = parseSkillFile('---\nname: a-b\ndescription: "带引号的描述"\n---\n\n正文\n')
+  assert.equal(parsed?.name, 'a-b')
+  assert.equal(parsed?.description, '带引号的描述')
+  assert.equal(parsed?.modelInvocable, true)
+  assert.equal(parsed?.userInvocable, true)
+  assert.equal(parsed?.body, '正文\n')
+})
+
+await test('frontmatter：块标量描述被合并成一行', () => {
+  const parsed = parseSkillFile('---\nname: a-b\ndescription: |\n  第一行\n  第二行\nwhenToUse: x\n---\nbody\n')
+  assert.equal(parsed?.description, '第一行 第二行')
+  assert.equal(parsed?.whenToUse, 'x')
+})
+
+await test('frontmatter：布尔写法与调用开关', () => {
+  const off = parseSkillFile('---\nname: a-b\ndescription: d\ndisable-model-invocation: yes\nuser-invocable: off\n---\n')
+  assert.equal(off?.modelInvocable, false)
+  assert.equal(off?.userInvocable, false)
+  const on = parseSkillFile('---\nname: a-b\ndescription: d\ndisable-model-invocation: 0\n---\n')
+  assert.equal(on?.modelInvocable, true)
+})
+
+await test('frontmatter：缺描述或名字不合规 → undefined', () => {
+  assert.equal(parseSkillFile('---\nname: a-b\n---\n'), undefined)
+  assert.equal(parseSkillFile('---\nname: A_B\ndescription: d\n---\n'), undefined)
+  assert.equal(parseSkillFile('没有前导块\n'), undefined)
+})
+
+await test('分组归属：同名 skill 落在多个组时要报重复', () => {
+  const { owned, duplicates } = flattenGroups({
+    ue: { skills: ['a', 'b'] },
+    godot: { skills: ['b', 'c'] },
+  })
+  assert.equal(owned.get('b'), 'godot')
+  assert.deepEqual(duplicates, [{ name: 'b', groups: ['godot', 'ue'] }])
+})
+
+await test('未启用组的计算：没状态文件时全部算未启用', () => {
+  const groups = { ue: { skills: ['a'] }, godot: { skills: ['b'] } }
+  assert.deepEqual(inactiveMembers(groups, undefined), [
+    { name: 'b', group: 'godot' },
+    { name: 'a', group: 'ue' },
+  ])
+  assert.deepEqual(inactiveMembers(groups, { enabled: ['ue'] }), [{ name: 'b', group: 'godot' }])
+  assert.deepEqual(inactiveMembers(groups, { enabled: ['ue', 'godot'] }), [])
+})
+
+await test('工作区状态：写到 <工作区>/.dsh/skill-groups.json 并能读回', async () => {
+  const file = workspaceStateFile(workspace)
+  assert.equal(file, join(workspace, '.dsh', 'skill-groups.json'))
+  assert.equal(await readActivation(file), undefined)
+  await writeActivation(file, ['ue', 'ue'])
+  const back = await readActivation(file)
+  assert.deepEqual(back?.enabled, ['ue'])
+  const raw = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(raw.version, 1)
+})
+
+await test('skill 根顺序：项目在前、用户在后且去重', () => {
+  const custom = join(sandbox, 'custom-skills')
+  const roots = skillRootsFor({ cwd: workspace, customSkillDirs: [custom], dshHome, agentsHome })
+  assert.deepEqual(roots, [
+    join(workspace, '.dsh', 'skills'),
+    join(workspace, '.agents', 'skills'),
+    custom,
+    join(dshHome, 'skills'),
+    join(agentsHome, 'skills'),
+  ])
+  // 自定义目录与用户根重复时只保留先出现的那一次
+  const deduped = skillRootsFor({ cwd: workspace, customSkillDirs: [join(agentsHome, 'skills')], dshHome, agentsHome })
+  assert.equal(new Set(deduped).size, deduped.length)
+  assert.equal(deduped.at(-1), join(dshHome, 'skills'))
+})
+
+await test('重新扫描：按前缀收名字，并要求 SKILL.md 可解析', async () => {
+  const { groups, report } = await rescanGroups({
+    groups: { ue: { prefixes: ['ue-'], skills: [] }, godot: { prefixes: ['godot-'], skills: [] } },
+    roots: [skillsRoot],
+  })
+  assert.deepEqual(groups.ue.skills, ['ue-cpp-foundations', 'ue-physics-collision'])
+  assert.deepEqual(groups.godot.skills, ['godot-tilemap'])
+  assert.deepEqual(report.map((entry) => entry.id), ['ue', 'godot'])
+})
+
+await test('占位内容：名字正确、两个开关都关、带水印', () => {
+  const text = stubText({ name: 'ue-cpp-foundations', group: 'ue', title: 'Unreal Engine' })
+  const parsed = parseSkillFile(text)
+  assert.equal(parsed?.name, 'ue-cpp-foundations')
+  assert.equal(parsed?.modelInvocable, false)
+  assert.equal(parsed?.userInvocable, false)
+  assert.equal(text.includes(STUB_MARKER), true)
+  assert.equal(stubDirName('ue-cpp-foundations'), '_hidden-ue-cpp-foundations')
+})
+
+await test('占位同步：建、幂等、标题变了重写、名单外删除、外来目录不动', async () => {
+  const dir = join(sandbox, 'stub-dir')
+  const owners = new Map([
+    ['aa-one', { group: 'ue', title: 'Unreal Engine' }],
+    ['bb-two', { group: 'ue', title: 'Unreal Engine' }],
+  ])
+  const first = await syncStubs({ skillDir: dir, owners })
+  assert.deepEqual(first.created.sort(), ['aa-one', 'bb-two'])
+  const again = await syncStubs({ skillDir: dir, owners })
+  assert.deepEqual(again, { created: [], updated: [], removed: [], conflicts: [] })
+
+  const renamed = new Map([['aa-one', { group: 'ue', title: 'UE 改名后' }]])
+  const third = await syncStubs({ skillDir: dir, owners: renamed })
+  assert.deepEqual(third.updated, ['aa-one'])
+  assert.deepEqual(third.removed, ['bb-two'])
+
+  // 用户自己的同名目录（无水印）不许动
+  await mkdir(join(dir, '_hidden-bb-two'), { recursive: true })
+  await writeFile(join(dir, '_hidden-bb-two', 'SKILL.md'), '---\nname: bb-two\ndescription: mine\n---\n', 'utf8')
+  const fourth = await syncStubs({ skillDir: dir, owners: new Map() })
+  assert.deepEqual(fourth.conflicts, ['bb-two'])
+  assert.equal(existsSync(join(dir, '_hidden-bb-two', 'SKILL.md')), true)
+  assert.equal(existsSync(join(dir, '_hidden-aa-one')), false)
+})
+
+// ---- 集成：真跑 apply()，用桩 ctx 起路由 ----
+// 单独一个工作区：上面那条用例已经往 workspace 里写过 enabled:["ue"]，
+// 混用会让「未启用组」的期望值变得不可读。
+const providerWorkspace = join(sandbox, 'ws-provider')
+await mkdir(providerWorkspace, { recursive: true })
+const groupFile = join(sandbox, 'skill-groups.json')
+await writeFile(groupFile, `${JSON.stringify({
+  version: 1,
+  groups: {
+    ue: { title: 'Unreal Engine', prefixes: ['ue-'], skills: ['ue-cpp-foundations', 'ue-physics-collision'] },
+    godot: { title: 'Godot', prefixes: ['godot-'], skills: ['godot-tilemap'] },
+  },
+}, null, 2)}\n`, 'utf8')
+
+const disposers = []
+const routes = new Map()
+const ctx = {
+  logger: { warn: () => {} },
+  effect(body) {
+    disposers.push(body())
+  },
+  skills: { list: async () => [] },
+  webServer: {
+    register(route) {
+      routes.set(route.path, route)
+      return () => routes.delete(route.path)
+    },
+  },
+  sessions: { list: () => [{ header: { cwd: providerWorkspace } }] },
+}
+
+apply(ctx, { groupFile, dshHome, agentsHome })
+
+/**
+ * 造一个最小的 JSON 请求，用来直接调路由处理器。
+ * @param {string} method - HTTP 方法。
+ * @param {string} url - 请求地址。
+ * @returns {PassThrough & {method: string, url: string, headers: object, socket: object}} 假请求。
+ */
+function fakeRequest(method, url) {
+  return Object.assign(new PassThrough(), {
+    method,
+    url,
+    headers: { host: '127.0.0.1:5520', 'content-type': 'application/json' },
+    socket: { remoteAddress: '127.0.0.1' },
+  })
+}
+
+/**
+ * 造一个收响应的最小对象。
+ * @returns {{status?: number, chunks: string[], writeHead: Function, end: Function}} 假响应。
+ */
+function fakeResponse() {
+  return {
+    status: undefined,
+    chunks: [],
+    writeHead(status) { this.status = status },
+    end(payload) { this.chunks.push(payload) },
+  }
+}
+
+/**
+ * 发一个 POST 并解析 JSON 响应。
+ * @param {string} path - 路由路径。
+ * @param {unknown} body - 请求体。
+ * @returns {Promise<{status: number, json: object}>} 结果。
+ */
+async function post(path, body) {
+  const route = routes.get(path)
+  const request = fakeRequest('POST', path)
+  const response = fakeResponse()
+  const running = route.handler(request, response)
+  request.end(JSON.stringify(body))
+  await running
+  return { status: response.status, json: JSON.parse(response.chunks.join('')) }
+}
+
+/**
+ * 发一个 GET 并解析 JSON 响应。
+ * @param {string} path - 路由路径。
+ * @returns {Promise<{status: number, json: object}>} 结果。
+ */
+async function get(path) {
+  const route = routes.get(path)
+  const response = fakeResponse()
+  await route.handler({
+    method: 'GET',
+    url: path,
+    headers: { host: '127.0.0.1:5520' },
+    socket: { remoteAddress: '127.0.0.1' },
+  }, response)
+  return { status: response.status, json: JSON.parse(response.chunks.join('')) }
+}
+
+await test('apply()：注册了六条路由', () => {
+  assert.deepEqual([...routes.keys()].sort(), [
+    '/api/dsh-skill-groups/diagnose',
+    '/api/dsh-skill-groups/health',
+    '/api/dsh-skill-groups/rescan',
+    '/api/dsh-skill-groups/set',
+    '/api/dsh-skill-groups/state',
+    '/api/dsh-skill-groups/sync',
+  ])
+})
+
+await test('sync：默认全隐藏，占位落到项目根的 .dsh/skills', async () => {
+  const { status, json } = await post('/api/dsh-skill-groups/sync', {})
+  assert.equal(status, 200)
+  assert.equal(json.configured, false)
+  assert.equal(json.synced, true)
+  assert.equal(json.stubCount, 3)
+  const dir = join(providerWorkspace, '.dsh', 'skills')
+  const entries = (await readdir(dir)).sort()
+  assert.deepEqual(entries, ['_hidden-godot-tilemap', '_hidden-ue-cpp-foundations', '_hidden-ue-physics-collision'])
+  const text = await readFile(join(dir, '_hidden-ue-cpp-foundations', 'SKILL.md'), 'utf8')
+  assert.equal(text.includes('disable-model-invocation: true'), true)
+  // 真实 skill 本体不许被改
+  const original = await readFile(join(skillsRoot, 'ue-cpp-foundations', 'SKILL.md'), 'utf8')
+  assert.equal(original.includes('disable-model-invocation'), false)
+})
+
+await test('set：启用 ue 组 → 清掉 ue 的占位、保留 godot', async () => {
+  const { status, json } = await post('/api/dsh-skill-groups/set', { enabled: ['ue'] })
+  assert.equal(status, 200)
+  assert.deepEqual(json.actions.removed.sort(), ['ue-cpp-foundations', 'ue-physics-collision'])
+  assert.equal(json.stubCount, 1)
+  const dir = join(providerWorkspace, '.dsh', 'skills')
+  assert.deepEqual((await readdir(dir)).sort(), ['_hidden-godot-tilemap'])
+  const state = JSON.parse(await readFile(json.stateFile, 'utf8'))
+  assert.deepEqual(state.enabled, ['ue'])
+})
+
+await test('set：全部启用 → 占位目录清空', async () => {
+  const { json } = await post('/api/dsh-skill-groups/set', { enabled: ['ue', 'godot'] })
+  assert.equal(json.stubCount, 0)
+  assert.equal(json.synced, true)
+  const dir = join(providerWorkspace, '.dsh', 'skills')
+  assert.deepEqual(await readdir(dir), [])
+})
+
+await test('state：报组、启用状态与解析数量', async () => {
+  const { status, json } = await get('/api/dsh-skill-groups/state')
+  assert.equal(status, 200)
+  assert.equal(json.cwd, providerWorkspace)
+  assert.deepEqual(json.groups.map((group) => group.id), ['godot', 'ue'])
+  assert.equal(json.groups.find((group) => group.id === 'godot').enabled, true)
+  assert.equal(json.groups.find((group) => group.id === 'ue').available, 2)
+})
+
+await test('diagnose：逐个名字回报占位状态与注册表胜出者', async () => {
+  // 先回到「都没启用」，让 diagnose 有东西可看
+  await post('/api/dsh-skill-groups/set', { enabled: [] })
+  const { status, json } = await get('/api/dsh-skill-groups/diagnose')
+  assert.equal(status, 200)
+  assert.equal(json.hidden, 3)
+  assert.deepEqual(json.rows.map((row) => row.stub).sort(), ['present', 'present', 'present'])
+  // 桩 ctx 的 skills.list() 返回空：说明这些名字在注册表里根本不存在（= 被挡掉了）
+  assert.deepEqual(json.stillVisible, [])
+  assert.equal(json.rows.every((row) => row.winningProvider === null), true)
+})
+
+await test('rescan：按前缀重算名单并落盘', async () => {
+  const route = routes.get('/api/dsh-skill-groups/rescan')
+  const request = fakeRequest('POST', '/api/dsh-skill-groups/rescan')
+  const response = fakeResponse()
+  const running = route.handler(request, response)
+  request.end('{}')
+  await running
+  assert.equal(response.status, 200)
+  const parsed = JSON.parse(response.chunks.join(''))
+  assert.deepEqual(parsed.groups.find((group) => group.id === 'ue').members, 2)
+  const onDisk = JSON.parse(await readFile(groupFile, 'utf8'))
+  assert.deepEqual(onDisk.groups.ue.skills, ['ue-cpp-foundations', 'ue-physics-collision'])
+})
+
+await test('set：未知组名 400', async () => {
+  const { status, json } = await post('/api/dsh-skill-groups/set', { enabled: ['nope'] })
+  assert.equal(status, 400)
+  assert.match(json.error, /unknown group/)
+})
+
+await test('set：工作区不存在 400', async () => {
+  const { status, json } = await post('/api/dsh-skill-groups/set', { enabled: [], cwd: join(sandbox, 'nope') })
+  assert.equal(status, 400)
+  assert.match(json.error, /does not exist/)
+})
+
+await test('路由围栏：非回环来源 403', async () => {
+  const route = routes.get('/api/dsh-skill-groups/state')
+  const response = fakeResponse()
+  await route.handler({
+    method: 'GET',
+    url: '/api/dsh-skill-groups/state',
+    headers: { host: '192.168.1.9:5520' },
+    socket: { remoteAddress: '192.168.1.9' },
+  }, response)
+  assert.equal(response.status, 403)
+})
+
+for (const dispose of disposers.reverse()) {
+  if (typeof dispose === 'function') dispose()
+}
+await rm(sandbox, { recursive: true, force: true })
+
+const failed = results.filter((entry) => !entry.ok)
+for (const entry of results) {
+  console.log(`${entry.ok ? 'ok  ' : 'FAIL'} ${entry.title}`)
+}
+console.log(`\n${results.length - failed.length}/${results.length} 通过`)
+if (failed.length > 0) process.exitCode = 1

@@ -1,0 +1,141 @@
+# dsh-skill-groups
+
+**DSH 的 skill 分组开关：按工作区启用/停用若干 skill 组。** 未启用的组不进模型看到的 skill 目录，日常对话不再为一批只在特定项目里用得上的 skill 付 token。
+
+Per-workspace skill groups for DeepSeek Harness — hide whole groups of skills from the model catalog unless the workspace enables them.
+
+![技能组菜单](docs/menu.png)
+
+![工具行里的按钮](docs/toolbar.png)
+
+## 它解决什么
+
+DSH 的 skill 目录是**按会话**渲染的：官方 `skill-filesystem` 把各个根目录（项目 `.dsh/skills`、`~/.dsh/skills`、`~/.agents/skills` …）里找到的 skill 全量交给模型。装了引擎类 skill 之后，一批只在开发特定项目时才用得上的条目会出现在**每一次**请求里。
+
+本机实测：`ue` 组 32 个 + `godot` 组 24 个 = **56 条目录条目、23,188 字符 ≈ 7.2k token/次请求**，在不相关的会话里被整段省掉。
+
+已有的技能中心能改写 `disable-model-invocation` 来「禁用」，但那是**全局**开关：禁用之后任何工作区都用不上。本插件补的是这一格——同一个 skill，在 A 工作区隐藏、在 B 工作区可用。
+
+| | 技能中心（全局禁用） | dsh-skill-groups（按工作区） |
+| --- | --- | --- |
+| 生效范围 | 所有工作区 | 只有选择启用的那个工作区 |
+| 改动 | 改 SKILL.md 的 frontmatter | 在工作区里生成占位文件，skill 本体不动 |
+| 恢复 | 手动再改回来 | 点一下开关，占位自动清理 |
+
+## 用法
+
+输入框工具行右侧、紧邻模型选择器之前有一个按钮：`技能组 1/2`（分母是组数，分子是已启用数）。点开才展开菜单，**组再多也只占这一个按钮的宽度**。
+
+- 每行是一个组，右侧 `可用/总数` 是它当前能解析到文件的 skill 数量（`0` 显示为「空」）。
+- 点一行即切换；下一段消息的 skill 目录就是新的，不需要重启。
+- 底部「扫描」按各组 `prefixes` 重新扫描本机 skill 并写回分组文件；首次使用点它就会落一份 `ue` + `godot` 的种子配置。
+- 打开会话时会自动对齐一次占位，所以「默认隐藏未启用的组」不用你先动手。
+
+分组文件（全局一份）：`$DSH_HOME/skill-groups.json`
+
+```json
+{
+  "version": 1,
+  "groups": {
+    "ue": {
+      "title": "Unreal Engine",
+      "prefixes": ["ue-", "unreal-"],
+      "skills": ["ue-cpp-foundations", "ue-physics-collision"]
+    },
+    "godot": { "title": "Godot", "prefixes": ["godot-"], "skills": ["godot-master"] }
+  }
+}
+```
+
+- `skills` 才是归属名单；`prefixes` 只给「扫描」用来把新装的 skill 收进来。手工加组就是加一个键。
+- 一个 skill 只归一个组；出现在多个组时按组 id 字典序取第一个，并在接口的 `duplicates` 里报出来。
+
+工作区状态（每个工作区一份）：`<工作区>/.dsh/skill-groups.json`
+
+```json
+{ "version": 1, "enabled": ["ue"], "updatedAt": "2026-11-29T08:30:00.000Z" }
+```
+
+文件不存在 = 一组都没启用 = 所有组里的 skill 在该工作区被隐藏。这份文件是个人偏好，建议加进 `.gitignore`。
+
+## 工作原理
+
+对「当前工作区未启用的组」里的每个 skill，在**本工作区项目根**写一份占位 `SKILL.md`：
+
+```
+<项目根>/.dsh/skills/_hidden-<skill 名>/SKILL.md
+```
+
+占位文件的 frontmatter 是 `disable-model-invocation: true` + `user-invocable: false`。官方 provider 给项目根候选的 rank 是 100，高于用户根的 400/500，**同名时项目那份胜出**——于是这个 skill 不进模型目录。启用组时占位被删除，skill 立刻回来。
+
+三个细节：
+
+- **skill 名来自 frontmatter，不来自目录名**（官方发现只认 `<root>/<dir>/SKILL.md` 与 `<root>/<name>.md`），所以占位目录可以统一带 `_hidden-` 前缀：一眼可辨、可整批清理、不与用户自己的项目 skill 混在一起。
+- **只碰自己造的文件**：占位内容带水印「由 dsh-skill-groups 生成」，删除与重写都以水印为准；没有水印的同名目录一律不动，只在 `conflicts` 里报出来。
+- **不动 skill 本体**：`~/.agents/skills` 里的文件、frontmatter、符号链接全部原样。
+
+### 为什么不用「注册一个 rank 更低的 provider」
+
+那是本插件的第一版设计，实测**在当前 DSH 里不成立**：`dsh-web-app` 的 patch 显式禁用了宿主的 `skill-filesystem` 行，并注明 *presets own local discovery*——Web 产品里文件系统 provider 挂在 **agent preset 作用域**。注册表按层合并，**更近的层整体覆盖更远的层，rank 只在同层内比较**，所以宿主层 rank=1 的候选永远压不过预设层 rank=400 的候选。
+
+要让 provider 成立，就得把插件塞进 preset 声明；而 patch 覆盖 `preset-standard` 会替换整份 `config`，等于把上百行的 shipped 清单抄进 profile 补丁——DSH 每升一次级就可能失配。用会被升级冲掉的补丁换一点点优雅，不划算。占位文件这条路只依赖官方的项目根发现规则，升级不影响。
+
+## 安装
+
+```sh
+git clone https://github.com/LanFeng97/dsh-skill-groups.git
+
+# 以本地包形式装进你的 profile（profile 名按需替换，通常是 desktop 或 web）
+dsh plugin --profile desktop add link:$(pwd)/dsh-skill-groups
+```
+
+或按 DSH 的插件管理流程，把仓库目录作为本地 bundle 安装。装完**重启一次应用**（宿主半区是 Node 模块，配置热重载不会重新 import 已加载的模块）；之后再改 `lib/client.js` 只需刷新页面。
+
+首次点「扫描」会生成 `$DSH_HOME/skill-groups.json`；想给别的领域分组，往里加一个 `group` 键，填好 `title` / `prefixes` / `skills` 即可。
+
+## 接口
+
+| 路由 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/dsh-skill-groups/state` | GET | 组列表、启用状态、解析数量、占位目录与是否已同步（可 `?cwd=` 覆盖） |
+| `/api/dsh-skill-groups/set` | POST | `{"enabled":["ue"],"cwd":"可选"}`，写工作区状态并对齐占位 |
+| `/api/dsh-skill-groups/sync` | POST | 只对齐占位（打开会话时调用），不改选择 |
+| `/api/dsh-skill-groups/rescan` | POST | 按前缀重算名单并写分组文件 |
+| `/api/dsh-skill-groups/diagnose` | GET | 逐个名字回报占位状态与注册表里最终胜出的 provider / `modelInvocable` |
+| `/api/dsh-skill-groups/health` | GET | 分组文件路径、水印、是否存在 |
+
+六条路由都套回环围栏（回环套接字 + 回环 `Host` + 同源标记，`x-forwarded-for` 不采信）：这些接口能读本机 skill 名单、能写工作区 `.dsh/`，不对外网开放。
+
+`diagnose` 是排查「为什么某个 skill 还在目录里」的可靠入口：技能中心面板读的是文件系统扫描和自己的合并优先级，看不出注册表实际选了哪份。
+
+## 自测
+
+```sh
+node tools/selftest.mjs   # 21/21
+```
+
+覆盖 frontmatter 解析（引号/块标量/布尔写法/缺描述）、分组归属与重复、工作区状态原子读写、根目录顺序、前缀重扫（含目录符号链接）、占位内容的开关与水印、占位同步的建/幂等/重写/删除/外来目录保护，以及用桩 ctx 真跑 `apply()`：`sync` 落占位、`set` 清占位、`state` 计数、`diagnose` 回报、未知组名 400、工作区不存在 400、非回环来源 403。
+
+## 已知限制
+
+- **未启用的 skill 在该工作区彻底不可用**：占位把两个调用开关都关了，模型看不到，`/名称` 也唤不出。要用就启用对应组——这是「省 token」的代价。
+- **工作区里会多出 `_hidden-*` 目录**：`<项目根>/.dsh/skills/` 下每个被挡的 skill 一个，带水印、可整批删除。建议把 `<工作区>/.dsh/skills/_hidden-*` 加进 `.gitignore`。
+- **项目里已有同名 skill**：若 `.dsh/skills` 里已有同名且不带水印的目录/文件，插件不删它，但也无法保证谁赢（同 rank、同 provider）。这种情况会出现在 `conflicts` 里，需要人判断。
+- **同名冲突的取舍**：占位按名字遮蔽，rank 100 会压过用户根里的同名 skill——这正是目的，但也就意味着同一工作区不能同时用「用户版」和「项目版」同名 skill。
+- **面板的工作区是「解析出来的」**：多个会话同时开着不同工作区时，接口按活动会话取第一个；需要精确指定时用 `?cwd=`。
+- **自定义 skill 目录（`customSkillDirs`）不参与路径查找**：本插件只在项目根、`~/.dsh/skills`、`~/.agents/skills` 里找 SKILL.md。skill 放在自定义目录时请把它挂到这三处之一。
+
+## 文件
+
+| 文件 | 作用 |
+| --- | --- |
+| `lib/index.js` | 宿主半区：六条路由 + 占位对齐 |
+| `lib/groups.js` | 数据层：分组文件、工作区状态、frontmatter 解析、路径解析、占位增删改（无 DSH 依赖，可直接单测） |
+| `lib/guard.js` | 路由信任围栏 |
+| `lib/client.js` | 浏览器半区：工具行按钮 + 展开菜单 |
+| `tools/selftest.mjs` | 自测，不依赖 DSH 运行时 |
+| `cordis.patch.yml` | bundle patch：把 loader 行插进 profile |
+
+## License
+
+MIT
