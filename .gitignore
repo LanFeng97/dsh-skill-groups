@@ -1,0 +1,9 @@
+# DSH 插件包与本地依赖
+node_modules/
+pnpm-lock.yaml
+
+# 运行时残留
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
