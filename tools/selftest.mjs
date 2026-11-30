@@ -714,12 +714,14 @@ await test('会话级勾选：同一工作区的两个会话互不影响，没�
   assert.equal(written.json.session.fromSession, true)
   assert.deepEqual(written.json.session.field, 'id')
 
-  // 会话 B 从没设过 → 落回工作区那份（也就是 A 写下的那份，作为新会话的初始值）
+  // 会话 B 从没设过 → 落回工作区那份；而 A 的勾选**没有**污染工作区那份，所以 B 看到的是老样子
   activeSession = { id: 'sess-B', header: { cwd: ws } }
   const asB = await call('/api/dsh-skill-groups/state?cwd=' + encodeURIComponent(ws), 'GET')
   assert.equal(asB.json.session.id, 'sess-B')
   assert.equal(asB.json.session.fromSession, false)
-  assert.equal(asB.json.groups.find((group) => group.id === g1).enabled, true)
+  // 这个工作区从没写过工作区状态，也没写过默认名单 → B 走「默认启用」回落
+  assert.equal(asB.json.fromDefaults, true)
+  assert.equal(asB.json.groups.find((group) => group.id === g1).enabled, false)
 
   // B 自己勾一组 → 只有 B 变，A 的会话记录还在盘上
   await call('/api/dsh-skill-groups/set', 'POST', { enabled: [g2], cwd: ws })
