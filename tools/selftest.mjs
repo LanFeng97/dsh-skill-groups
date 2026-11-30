@@ -681,6 +681,61 @@ await test('默认启用：/groups 存得下，/state 对没选过的工作区�
   assert.equal(after.json.groups.every((group) => group.enabled === false), true)
 })
 
+// 放在最后：这条会用独立 ctx 跑「同一工作区里两个会话各用各的组」
+await test('会话级勾选：同一工作区的两个会话互不影响，没设过的回落到工作区', async () => {
+  const ws = join(sandbox, 'ws-per-session')
+  await mkdir(ws, { recursive: true })
+  let activeSession = { id: 'sess-A', header: { cwd: ws } }
+  const routesB = new Map()
+  const ctxB = {
+    logger: { warn: () => {} },
+    effect: (body) => { body() },
+    skills: { list: async () => [] },
+    webServer: { register: (route) => { routesB.set(route.path, route); return () => {} } },
+    sessions: { list: () => [activeSession] },
+  }
+  const existingGroups = Object.keys(JSON.parse(await readFile(groupFile, 'utf8')).groups).sort()
+  assert.ok(existingGroups.length >= 2, '需要至少两个组才能验证会话隔离')
+  const [g1, g2] = existingGroups
+  apply(ctxB, { groupFile, dshHome, agentsHome })
+
+  const call = async (path, method, body) => {
+    const response = fakeResponse()
+    const req = fakeRequest(method, path)
+    if (method === 'POST' && body !== undefined) req.end(JSON.stringify(body))
+    await routesB.get(path.split('?')[0]).handler(req, response)
+    return { status: response.status, json: JSON.parse(response.chunks.join('')) }
+  }
+
+  // 会话 A 把「游戏策划」以外的都关掉
+  const written = await call('/api/dsh-skill-groups/set', 'POST', { enabled: [g1], cwd: ws })
+  assert.equal(written.status, 200)
+  assert.equal(written.json.session.id, 'sess-A')
+  assert.equal(written.json.session.fromSession, true)
+  assert.deepEqual(written.json.session.field, 'id')
+
+  // 会话 B 从没设过 → 落回工作区那份（也就是 A 写下的那份，作为新会话的初始值）
+  activeSession = { id: 'sess-B', header: { cwd: ws } }
+  const asB = await call('/api/dsh-skill-groups/state?cwd=' + encodeURIComponent(ws), 'GET')
+  assert.equal(asB.json.session.id, 'sess-B')
+  assert.equal(asB.json.session.fromSession, false)
+  assert.equal(asB.json.groups.find((group) => group.id === g1).enabled, true)
+
+  // B 自己勾一组 → 只有 B 变，A 的会话记录还在盘上
+  await call('/api/dsh-skill-groups/set', 'POST', { enabled: [g2], cwd: ws })
+  const sessionFile = join(ws, '.dsh', 'skill-groups-sessions.json')
+  const map = JSON.parse(await readFile(sessionFile, 'utf8')).sessions
+  assert.deepEqual(map['sess-A'], [g1])
+  assert.deepEqual(map['sess-B'], [g2])
+
+  // 切回 A：拿到的是 A 自己的勾选，不是 B 刚写的
+  activeSession = { id: 'sess-A', header: { cwd: ws } }
+  const backToA = await call('/api/dsh-skill-groups/state?cwd=' + encodeURIComponent(ws), 'GET')
+  assert.equal(backToA.json.session.fromSession, true)
+  assert.equal(backToA.json.groups.find((group) => group.id === g1).enabled, true)
+  assert.equal(backToA.json.groups.find((group) => group.id === g2).enabled, false)
+})
+
 await test('路由围栏：非回环来源 403', async () => {
   const route = routes.get('/api/dsh-skill-groups/state')
   const response = fakeResponse()
