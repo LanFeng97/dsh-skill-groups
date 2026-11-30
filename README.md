@@ -17,7 +17,7 @@ npm 包名：**`@lanfeng97/dsh-skill-groups`**（`dsh-skill-groups` 已被别人
 
 ### 方式一：让 AI 帮你装（最省事）
 
-复制下面这句话，发给你正在用的 AI（Claude / Codex / Cursor / DSH 自己都行），它会按提示去读安装说明并动手：
+复制下面这句话，发给你正在用的 DSH，它会按提示去读安装说明并动手：
 
 ```text
 帮我装一下 DSH 插件 @lanfeng97/dsh-skill-groups（按工作区启停 skill 组）。
